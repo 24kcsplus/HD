@@ -12,13 +12,13 @@ import java.lang.reflect.Modifier
 
 object DownloadUrlReplaceHook : YukiBaseHooker() {
 
-    private data class ReplaceSpec(
+    private data class KnownDownloadShape(
         val params: List<String>,
         val urlArgIndex: Int
     )
 
-    private val replaceSpecs = listOf(
-        ReplaceSpec(
+    private val knownDownloadShapes = listOf(
+        KnownDownloadShape(
             params = listOf(
                 "android.content.Context",
                 "java.lang.String",
@@ -29,7 +29,7 @@ object DownloadUrlReplaceHook : YukiBaseHooker() {
             ),
             urlArgIndex = 3
         ),
-        ReplaceSpec(
+        KnownDownloadShape(
             params = listOf(
                 "android.content.Context",
                 "java.lang.String",
@@ -53,15 +53,24 @@ object DownloadUrlReplaceHook : YukiBaseHooker() {
             DexKitBridge.create(loader, useMemoryDexFile = true).use { bridge ->
                 hookCurrentAwemeTracker(bridge, loader)
 
-                val ownerClass = findDownloadOwnerClass(bridge, loader) ?: return@use
-                YLog.info("found download owner class: ${ownerClass.name}")
+                val ownerClasses = findDownloadOwnerClasses(bridge, loader)
+                if (ownerClasses.isEmpty()) {
+                    YLog.info("download probe: no owner class found by feed_video_long")
+                    return@use
+                }
 
-                replaceSpecs.forEach { spec ->
+                val hooked = hashSetOf<String>()
+                ownerClasses.forEach { ownerClass ->
+                    YLog.info("download probe owner class: ${ownerClass.name}")
+                    logOwnerCandidateMethods(ownerClass)
                     ownerClass.declaredMethods
-                        .filter { method -> method.matches(spec.params) }
+                        .filter { method -> method.isProbeCandidate() }
                         .forEach { method ->
-                            YLog.info("hook download url replace method: $method")
-                            hookDownloadMethod(method, spec)
+                            val key = method.signatureKey()
+                            if (hooked.add(key)) {
+                                YLog.info("download replace hook method: ${method.prettySignature()}")
+                                hookDownloadMethod(method)
+                            }
                         }
                 }
             }
@@ -95,7 +104,7 @@ object DownloadUrlReplaceHook : YukiBaseHooker() {
         }
     }
 
-    private fun findDownloadOwnerClass(bridge: DexKitBridge, loader: ClassLoader): Class<*>? {
+    private fun findDownloadOwnerClasses(bridge: DexKitBridge, loader: ClassLoader): List<Class<*>> {
         val anchorMethods = bridge.findMethod {
             matcher {
                 paramCount = 6
@@ -110,53 +119,116 @@ object DownloadUrlReplaceHook : YukiBaseHooker() {
             }
         }
 
-        YLog.info("found download anchor methods: $anchorMethods")
+        YLog.info("download probe anchor count=${anchorMethods.size}")
+        anchorMethods.forEachIndexed { index, method ->
+            YLog.info("download probe anchor[$index]=$method")
+        }
 
-        return anchorMethods.firstNotNullOfOrNull { method ->
+        return anchorMethods.mapNotNull { method ->
             runCatching { method.getMethodInstance(loader).declaringClass }
                 .onFailure { YLog.error("get download owner class failed: $method", it) }
                 .getOrNull()
-        }
+        }.distinctBy { it.name }
     }
 
-    private fun Method.matches(params: List<String>): Boolean {
+    private fun logOwnerCandidateMethods(ownerClass: Class<*>) {
+        ownerClass.declaredMethods
+            .filter { method -> method.parameterTypes.size == 6 }
+            .forEach { method ->
+                val knownShape = method.knownShape()
+                YLog.info(
+                    "download probe owner 6-param method: ${method.prettySignature()}, " +
+                        "knownUrlArg=${knownShape?.urlArgIndex ?: "unknown"}"
+                )
+            }
+    }
+
+    private fun Method.isProbeCandidate(): Boolean {
         if (Modifier.isAbstract(modifiers)) return false
-        return parameterTypes.map { it.name } == params
+        if (parameterTypes.size != 6) return false
+
+        val paramNames = parameterTypes.map { it.name }
+        if (knownDownloadShapes.any { it.params == paramNames }) return true
+
+        val firstParamIsContext = paramNames.firstOrNull() == "android.content.Context"
+        val stringParamCount = paramNames.count { it == "java.lang.String" }
+        return firstParamIsContext && stringParamCount >= 4
     }
 
-    private fun hookDownloadMethod(method: Method, spec: ReplaceSpec) {
+    private fun hookDownloadMethod(method: Method) {
         method.hook {
             before {
                 val aidArg = args.getOrNull(1) as? String
-                val noWatermarkUrl = AwemeVideoUrlStore.getVideoUrlForAid(aidArg) ?: return@before
-
-                val oldUrl = args(spec.urlArgIndex).any()
-                if (oldUrl == noWatermarkUrl) return@before
-
+                val knownShape = method.knownShape()
                 val currentAid = AwemeVideoUrlStore.getCurrentAid()
-                YLog.info(
-                    "download args before: " +
-                        args.mapIndexed { index, value -> "$index=${value?.javaClass?.name}:$value" }
-                )
-                YLog.info(
-                    "replace download url arg${spec.urlArgIndex}, aidArg=$aidArg, " +
-                        "currentAid=$currentAid, old=$oldUrl, new=$noWatermarkUrl"
-                )
+                val currentUrl = AwemeVideoUrlStore.getVideoUrlForAid(aidArg)
 
-                args(spec.urlArgIndex).set(noWatermarkUrl)
-                toastChanged(args.getOrNull(0) as? Context, currentAid ?: aidArg, spec.urlArgIndex)
+                YLog.info(
+                    "download replace called: ${method.prettySignature()}, " +
+                        "knownUrlArg=${knownShape?.urlArgIndex ?: "unknown"}, " +
+                        "aidArg=$aidArg, currentAid=$currentAid, currentUrl=${currentUrl.safeLogValue()}"
+                )
+                args.forEachIndexed { index, value ->
+                    val mark = if (knownShape?.urlArgIndex == index) " <- knownUrlArg" else ""
+                    YLog.info(
+                        "download probe arg[$index] " +
+                            "type=${value?.javaClass?.name ?: "null"} " +
+                            "value=${value.safeLogValue()}$mark"
+                    )
+                }
+
+                if (knownShape == null) {
+                    YLog.info("download replace skip: unknown method shape")
+                    return@before
+                }
+                if (currentUrl.isNullOrBlank()) {
+                    YLog.info("download replace skip: current url is empty")
+                    return@before
+                }
+
+                val oldUrl = args(knownShape.urlArgIndex).any()
+                if (oldUrl == currentUrl) {
+                    YLog.info("download replace skip: arg${knownShape.urlArgIndex} already replaced")
+                    return@before
+                }
+
+                args(knownShape.urlArgIndex).set(currentUrl)
+                YLog.info(
+                    "download replace success: arg${knownShape.urlArgIndex}, " +
+                        "old=${oldUrl.safeLogValue()}, new=${currentUrl.safeLogValue()}"
+                )
+                toastChanged(args.getOrNull(0) as? Context, currentAid ?: aidArg, knownShape.urlArgIndex, currentUrl)
             }
         }
     }
 
-    private fun toastChanged(context: Context?, aid: String?, urlArgIndex: Int) {
+    private fun Method.knownShape(): KnownDownloadShape? {
+        val paramNames = parameterTypes.map { it.name }
+        return knownDownloadShapes.firstOrNull { it.params == paramNames }
+    }
+
+    private fun Method.prettySignature(): String {
+        return "${Modifier.toString(modifiers)} ${returnType.name} " +
+            "${declaringClass.name}.${name}(${parameterTypes.joinToString { it.name }})"
+    }
+
+    private fun Method.signatureKey(): String {
+        return "${declaringClass.name}#$name(${parameterTypes.joinToString { it.name }})"
+    }
+
+    private fun toastChanged(context: Context?, aid: String?, urlArgIndex: Int, url: String) {
         val appContext = context?.applicationContext ?: return
-        val toastKey = "${aid.orEmpty()}:$urlArgIndex:${AwemeVideoUrlStore.currentVideoUrl.orEmpty()}"
+        val toastKey = "${aid.orEmpty()}:$urlArgIndex:$url"
         if (toastKey == lastToastKey) return
         lastToastKey = toastKey
 
         Handler(Looper.getMainLooper()).post {
             Toast.makeText(appContext, "已替换无水印下载地址", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun Any?.safeLogValue(maxLength: Int = 500): String {
+        val value = runCatching { this?.toString() ?: "null" }.getOrElse { "<toString failed: ${it.message}>" }
+        return if (value.length <= maxLength) value else value.take(maxLength) + "...<truncated>"
     }
 }
