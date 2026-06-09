@@ -137,11 +137,41 @@ object AwemeVideoUrlStore {
     fun getAuthorName(aweme: Any?): String? {
         if (aweme == null) return null
 
+        listOf(
+            "authorName",
+            "authorNickname",
+            "authorNickName",
+            "nickname",
+            "nickName"
+        ).forEach { name ->
+            (getFieldValue(aweme, name) as? String).normalizeTitle()?.let { return it }
+        }
+
         val author = getFieldValue(aweme, "author") ?: invokeNoArgMethod(aweme, "getAuthor")
-        listOf("nickname", "nickName", "uniqueId", "shortId", "uid").forEach { name ->
+        listOf(
+            "nickname",
+            "nickName",
+            "displayName",
+            "name",
+            "uniqueId",
+            "unique_id",
+            "shortId",
+            "short_id",
+            "uid"
+        ).forEach { name ->
             (getFieldValue(author, name) as? String).normalizeTitle()?.let { return it }
         }
-        listOf("getNickname", "getNickName", "getUniqueId", "getShortId", "getUid").forEach { name ->
+        listOf(
+            "getNickname",
+            "getNickName",
+            "getDisplayName",
+            "getName",
+            "getUniqueId",
+            "getUnique_id",
+            "getShortId",
+            "getShort_id",
+            "getUid"
+        ).forEach { name ->
             invokeNoArgMethod(author, name).asNonBlankString().normalizeTitle()?.let { return it }
         }
         return null

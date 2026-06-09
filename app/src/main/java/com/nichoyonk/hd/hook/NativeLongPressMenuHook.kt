@@ -374,7 +374,7 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
         value.forEach { char ->
             val safeChar = when {
                 char.isLetterOrDigit() || char == '_' || char == '-' -> char
-                char.isWhitespace() -> '_'
+                char.isWhitespace() || Character.isSpaceChar(char) -> '_'
                 else -> '_'
             }
             if (safeChar == '_') {
