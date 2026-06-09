@@ -1,7 +1,6 @@
 package com.nichoyonk.hd.hook
 
 import android.app.DownloadManager
-import android.app.Dialog
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
@@ -11,7 +10,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import com.highcapable.yukihookapi.hook.entity.YukiBaseHooker
@@ -29,8 +27,6 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
             if (processName != packageName) return@loadApp
 
             appClassLoader?.let { hookLongPressPanelFragment(it) }
-            hookDialogShow()
-            hookPopupWindowShows()
         }
     }
 
@@ -89,36 +85,6 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
         return null
     }
 
-    private fun hookDialogShow() {
-        Dialog::class.java.getDeclaredMethod("show").hook {
-            after {
-                val dialog = instance as? Dialog ?: return@after
-                dialog.window?.decorView?.scheduleInsertHdMenuItem()
-            }
-        }
-    }
-
-    private fun hookPopupWindowShows() {
-        val intType = Int::class.javaPrimitiveType ?: return
-        hookPopupShowMethod("showAtLocation", View::class.java, intType, intType, intType)
-        hookPopupShowMethod("showAsDropDown", View::class.java)
-        hookPopupShowMethod("showAsDropDown", View::class.java, intType, intType)
-        hookPopupShowMethod("showAsDropDown", View::class.java, intType, intType, intType)
-    }
-
-    private fun hookPopupShowMethod(name: String, vararg parameterTypes: Class<*>) {
-        runCatching {
-            PopupWindow::class.java.getDeclaredMethod(name, *parameterTypes).hook {
-                after {
-                    val popupWindow = instance as? PopupWindow ?: return@after
-                    popupWindow.contentView?.scheduleInsertHdMenuItem()
-                }
-            }
-        }.onFailure {
-            YLog.info("native long press menu popup method not found: $name/${parameterTypes.size}")
-        }
-    }
-
     private fun LinearLayout.hasHdMenuItem(): Boolean {
         for (index in 0 until childCount) {
             if (getChildAt(index).tag == INSERT_TAG) return true
@@ -129,10 +95,8 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
     private fun View.scheduleInsertHdMenuItem() {
         post { tryInsertHdMenuItem() }
         postDelayed({ tryInsertHdMenuItem() }, 80L)
-        postDelayed({ tryInsertHdMenuItem() }, 180L)
-        postDelayed({ tryInsertHdMenuItem() }, 320L)
-        postDelayed({ tryInsertHdMenuItem() }, 600L)
-        postDelayed({ tryInsertHdMenuItem() }, 1_000L)
+        postDelayed({ tryInsertHdMenuItem() }, 200L)
+        postDelayed({ tryInsertHdMenuItem() }, 420L)
     }
 
     private fun View.tryInsertHdMenuItem(): Boolean {
@@ -220,10 +184,10 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
     private fun startDownload(context: Context) {
         val aid = AwemeVideoUrlStore.getCurrentAid().orEmpty()
         val title = AwemeVideoUrlStore.getCurrentTitle()
-        val imageUrls = AwemeVideoUrlStore.getImageUrlsLikeXyner()
-        if (imageUrls.isNotEmpty()) {
-            YLog.info("native long press menu HD item clicked, imageCount=${imageUrls.size}")
-            startImageDownloads(context, imageUrls, aid, title)
+        val albumItems = AwemeVideoUrlStore.getAlbumDownloadItemsLikeXyner()
+        if (albumItems.isNotEmpty()) {
+            YLog.info("native long press menu HD item clicked, albumCount=${albumItems.size}")
+            startAlbumDownloads(context, albumItems, aid, title)
             return
         }
 
@@ -265,39 +229,55 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
         }
     }
 
-    private fun startImageDownloads(context: Context, urls: List<String>, aid: String, title: String?) {
+    private fun startAlbumDownloads(
+        context: Context,
+        items: List<AwemeVideoUrlStore.AlbumDownloadItem>,
+        aid: String,
+        title: String?
+    ) {
         val appContext = context.applicationContext
         val manager = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         var successCount = 0
 
-        urls.forEachIndexed { index, url ->
+        items.forEachIndexed { index, item ->
+            val url = when (item) {
+                is AwemeVideoUrlStore.AlbumDownloadItem.StaticImage -> item.url
+                is AwemeVideoUrlStore.AlbumDownloadItem.LivePhoto -> item.videoUrl
+                is AwemeVideoUrlStore.AlbumDownloadItem.VideoClip -> item.url
+            }
+
             if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                YLog.info("native long press menu image download skip: unsupported url=${url.safeLogValue()}")
+                YLog.info("native long press menu album download skip: unsupported url=${url.safeLogValue()}")
                 return@forEachIndexed
             }
 
-            val fileName = buildImageFileName(aid, title, index + 1, url)
+            val isImage = item is AwemeVideoUrlStore.AlbumDownloadItem.StaticImage && !url.isVideoLikeUrl()
+            val fileName = if (isImage) {
+                buildImageFileName(aid, title, index + 1, url)
+            } else {
+                buildAlbumVideoFileName(aid, title, index + 1)
+            }
             val request = buildDownloadRequest(
                 url = url,
-                title = title ?: "HD图集下载",
+                title = title ?: if (isImage) "HD图集下载" else "HD动图下载",
                 fileName = fileName,
-                mimeType = imageMimeType(fileName),
-                directory = Environment.DIRECTORY_PICTURES
+                mimeType = if (isImage) imageMimeType(fileName) else "video/mp4",
+                directory = if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES
             )
 
             runCatching {
                 manager.enqueue(request)
             }.onSuccess { id ->
                 successCount += 1
-                YLog.info("native long press menu image download enqueued: id=$id, file=$fileName, url=${url.safeLogValue()}")
+                YLog.info("native long press menu album download enqueued: id=$id, file=$fileName, url=${url.safeLogValue()}")
             }.onFailure { throwable ->
-                YLog.error("native long press menu image download failed: file=$fileName", throwable)
+                YLog.error("native long press menu album download failed: file=$fileName", throwable)
             }
         }
 
         Toast.makeText(
             appContext,
-            if (successCount > 0) "HD下载: 已开始下载 $successCount 张图片" else "HD下载: 启动图集下载失败",
+            if (successCount > 0) "HD下载: 已开始下载 $successCount 个文件" else "HD下载: 启动图集下载失败",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -327,6 +307,10 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
 
     private fun buildImageFileName(aid: String, title: String?, index: Int, url: String): String {
         return "${buildBaseFileName(aid, title)}_${index.toString().padStart(2, '0')}.${imageExtension(url)}"
+    }
+
+    private fun buildAlbumVideoFileName(aid: String, title: String?, index: Int): String {
+        return "${buildBaseFileName(aid, title)}_${index.toString().padStart(2, '0')}.mp4"
     }
 
     private fun buildBaseFileName(aid: String, title: String?): String {
@@ -361,6 +345,11 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
             "heic" -> "image/heic"
             else -> "image/jpeg"
         }
+    }
+
+    private fun String.isVideoLikeUrl(): Boolean {
+        val lower = lowercase(Locale.ROOT)
+        return ".mp4" in lower || "aweme/v1/play" in lower || "mime_type=video" in lower || "douyinvod" in lower
     }
 
     private fun String?.toSafeFilePart(maxLength: Int): String {

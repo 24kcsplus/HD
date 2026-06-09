@@ -10,6 +10,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 object AwemeVideoUrlStore {
 
+    sealed class AlbumDownloadItem {
+        data class StaticImage(val url: String) : AlbumDownloadItem()
+        data class LivePhoto(val coverUrl: String, val videoUrl: String) : AlbumDownloadItem()
+        data class VideoClip(val url: String) : AlbumDownloadItem()
+    }
+
     private data class ImageUrlCandidate(
         val url: String,
         val score: Int,
@@ -69,6 +75,8 @@ object AwemeVideoUrlStore {
 
     fun updateAweme(aweme: Any?) {
         if (aweme == null) return
+        if (aweme == currentAweme) return
+
         val aid = getAid(aweme)
         if (aweme == currentAweme && aid == currentAid) return
 
@@ -131,49 +139,27 @@ object AwemeVideoUrlStore {
     }
 
     fun getImageUrlsLikeXyner(aweme: Any? = currentAweme): List<String> {
+        return getAlbumDownloadItemsLikeXyner(aweme).mapNotNull { item ->
+            (item as? AlbumDownloadItem.StaticImage)?.url
+        }
+    }
+
+    fun getAlbumDownloadItemsLikeXyner(aweme: Any? = currentAweme): List<AlbumDownloadItem> {
         if (aweme == null) return emptyList()
         if (!isLikelyImageAweme(aweme)) return emptyList()
 
-        val roots = findImageRoots(aweme)
-        if (roots.isEmpty()) return emptyList()
+        val images = getAlbumImages(aweme)
+        if (images.isEmpty()) return emptyList()
 
-        val candidates = mutableListOf<ImageUrlCandidate>()
-        roots.forEach { root ->
-            when (root) {
-                is Collection<*> -> root.forEach { item ->
-                    findBestImageUrl(item)?.let { candidates += it }
-                }
-                is Array<*> -> root.forEach { item ->
-                    findBestImageUrl(item)?.let { candidates += it }
-                }
-                else -> collectImageCandidates(
-                    obj = root,
-                    path = root.javaClass.name,
-                    depth = 0,
-                    visited = identitySet(),
-                    out = candidates
-                )
-            }
-        }
+        val items = images.mapNotNull { resolveAlbumItemDownload(it) }
 
-        var urls = dedupeImageCandidates(candidates)
-        if (urls.isEmpty()) {
-            val broadCandidates = mutableListOf<ImageUrlCandidate>()
-            collectImageCandidates(
-                obj = aweme,
-                path = "aweme",
-                depth = 0,
-                visited = identitySet(),
-                out = broadCandidates
-            )
-            urls = dedupeImageCandidates(broadCandidates)
-            YLog.info("image urls broad scan roots=${roots.size}, candidates=${broadCandidates.size}, urls=${urls.size}")
+        if (items.isNotEmpty()) {
+            val liveCount = items.count { it is AlbumDownloadItem.LivePhoto }
+            val videoCount = items.count { it is AlbumDownloadItem.VideoClip }
+            val imageCount = items.count { it is AlbumDownloadItem.StaticImage }
+            YLog.info("album download items found: image=$imageCount, live=$liveCount, video=$videoCount")
         }
-
-        if (urls.isNotEmpty()) {
-            YLog.info("image urls found count=${urls.size}, first=${urls.first().safeLogValue()}")
-        }
-        return urls
+        return items
     }
 
     fun isLikelyImageAweme(aweme: Any? = currentAweme): Boolean {
@@ -203,21 +189,68 @@ object AwemeVideoUrlStore {
 
     private fun getAwemeType(aweme: Any?): Int? {
         return (getFieldValue(aweme, "awemeType") as? Number)?.toInt()
+            ?: (getFieldValue(aweme, "aweme_type") as? Number)?.toInt()
             ?: (invokeNoArgMethod(aweme, "getAwemeType") as? Number)?.toInt()
+            ?: (invokeNoArgMethod(aweme, "getAweme_type") as? Number)?.toInt()
     }
 
-    private fun findImageRoots(aweme: Any): List<Any> {
-        val roots = mutableListOf<Any>()
-        imageRootFieldNames.forEach { name ->
-            getFieldValue(aweme, name)?.let { roots += it }
+    private fun getAlbumImages(aweme: Any): List<*> {
+        val images = getFieldValue(aweme, "images")
+            ?: invokeNoArgMethod(aweme, "getImages")
+            ?: return emptyList<Any>()
+        return when (images) {
+            is List<*> -> images
+            is Array<*> -> images.asList()
+            else -> emptyList<Any>()
+        }.filterNotNull()
+    }
+
+    private fun resolveAlbumItemDownload(item: Any?): AlbumDownloadItem? {
+        if (item == null) return null
+
+        val livePhotoType = (getFieldValue(item, "livePhotoType") as? Number)?.toInt()
+            ?: (getFieldValue(item, "live_photo_type") as? Number)?.toInt()
+            ?: (invokeNoArgMethod(item, "getLivePhotoType") as? Number)?.toInt()
+        val video = getFieldValue(item, "video") ?: invokeNoArgMethod(item, "getVideo")
+
+        if (livePhotoType == 1 && video != null) {
+            val videoUrl = firstUrl(getFieldValue(video, "_playAddr"))
+                ?: firstUrl(getFieldValue(video, "playAddr"))
+                ?: firstImgVideoAddr(video)
+            val coverUrl = firstUrl(item)
+
+            if (!coverUrl.isNullOrBlank() && !videoUrl.isNullOrBlank()) {
+                return AlbumDownloadItem.LivePhoto(coverUrl, videoUrl)
+            }
+            if (!videoUrl.isNullOrBlank()) return AlbumDownloadItem.VideoClip(videoUrl)
         }
-        imageRootMethodNames.forEach { name ->
-            invokeNoArgMethod(aweme, name)?.let { roots += it }
+
+        if (video != null) {
+            firstImgVideoAddr(video)?.let { url ->
+                return if (url.isVideoUrlCandidate()) AlbumDownloadItem.VideoClip(url) else AlbumDownloadItem.StaticImage(url)
+            }
         }
-        findNamedImageFields(aweme).forEach { value ->
-            if (value !in roots) roots += value
+
+        return firstUrl(item)
+            ?.takeIf { it.isImageUrlCandidate() }
+            ?.let { AlbumDownloadItem.StaticImage(it) }
+    }
+
+    private fun firstImgVideoAddr(video: Any?): String? {
+        val bitRates = getFieldValue(video, "bitRate") as? List<*>
+        bitRates
+            ?.sortedByDescending { (getFieldValue(it, "bitRate") as? Number)?.toInt() ?: 0 }
+            ?.firstNotNullOfOrNull { bitRate ->
+                val isH265 = (getFieldValue(bitRate, "isH265") as? Number)?.toInt()
+                    ?: (getFieldValue(bitRate, "is_h265") as? Number)?.toInt()
+                if (isH265 == 2) null else firstUrl(getFieldValue(bitRate, "playAddr"))
+            }
+            ?.let { return it }
+
+        listOf("h264PlayAddr", "playAddrH265", "playAddr").forEach { name ->
+            firstUrl(getFieldValue(video, name))?.let { return it }
         }
-        return roots
+        return null
     }
 
     private fun getFieldValue(obj: Any?, name: String): Any? {
