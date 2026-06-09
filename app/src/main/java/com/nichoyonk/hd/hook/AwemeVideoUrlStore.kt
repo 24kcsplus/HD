@@ -65,6 +65,9 @@ object AwemeVideoUrlStore {
     private var currentTitle: String? = null
 
     @Volatile
+    private var currentAuthorName: String? = null
+
+    @Volatile
     private var lastLoggedAid: String? = null
 
     @Volatile
@@ -83,6 +86,7 @@ object AwemeVideoUrlStore {
         currentAweme = aweme
         currentAid = aid
         currentTitle = null
+        currentAuthorName = null
         currentVideoUrl = aid?.let { urlByAid[it] }
         logAwemeChanged(aid)
     }
@@ -98,6 +102,13 @@ object AwemeVideoUrlStore {
         currentTitle?.let { return it }
         return getTitle(currentAweme).also { title ->
             if (!title.isNullOrBlank()) currentTitle = title
+        }
+    }
+
+    fun getCurrentAuthorName(): String? {
+        currentAuthorName?.let { return it }
+        return getAuthorName(currentAweme).also { authorName ->
+            if (!authorName.isNullOrBlank()) currentAuthorName = authorName
         }
     }
 
@@ -119,6 +130,19 @@ object AwemeVideoUrlStore {
         val shareInfo = getFieldValue(aweme, "shareInfo") ?: invokeNoArgMethod(aweme, "getShareInfo")
         listOf("shareTitle", "title", "desc").forEach { name ->
             (getFieldValue(shareInfo, name) as? String).normalizeTitle()?.let { return it }
+        }
+        return null
+    }
+
+    fun getAuthorName(aweme: Any?): String? {
+        if (aweme == null) return null
+
+        val author = getFieldValue(aweme, "author") ?: invokeNoArgMethod(aweme, "getAuthor")
+        listOf("nickname", "nickName", "uniqueId", "shortId", "uid").forEach { name ->
+            (getFieldValue(author, name) as? String).normalizeTitle()?.let { return it }
+        }
+        listOf("getNickname", "getNickName", "getUniqueId", "getShortId", "getUid").forEach { name ->
+            invokeNoArgMethod(author, name).asNonBlankString().normalizeTitle()?.let { return it }
         }
         return null
     }
@@ -217,7 +241,7 @@ object AwemeVideoUrlStore {
             val videoUrl = firstUrl(getFieldValue(video, "_playAddr"))
                 ?: firstUrl(getFieldValue(video, "playAddr"))
                 ?: firstImgVideoAddr(video)
-            val coverUrl = firstUrl(item)
+            val coverUrl = firstAlbumImageUrl(item)
 
             if (!coverUrl.isNullOrBlank() && !videoUrl.isNullOrBlank()) {
                 return AlbumDownloadItem.LivePhoto(coverUrl, videoUrl)
@@ -231,7 +255,7 @@ object AwemeVideoUrlStore {
             }
         }
 
-        return firstUrl(item)
+        return firstAlbumImageUrl(item)
             ?.takeIf { it.isImageUrlCandidate() }
             ?.let { AlbumDownloadItem.StaticImage(it) }
     }
@@ -269,6 +293,15 @@ object AwemeVideoUrlStore {
         val list = (getFieldValue(model, "urlList") as? List<*>)
             ?: (invokeNoArgMethod(model, "getUrlList") as? List<*>)
         return list?.firstOrNull { it is String && it.isNotBlank() } as? String
+    }
+
+    private fun firstAlbumImageUrl(model: Any?): String? {
+        val list = (getFieldValue(model, "urlList") as? List<*>)
+            ?: (invokeNoArgMethod(model, "getUrlList") as? List<*>)
+            ?: return null
+        val urls = list.filterIsInstance<String>()
+            .filter { it.isNotBlank() && it.isImageUrlCandidate() }
+        return urls.firstOrNull { !it.isVvicImageUrl() } ?: urls.firstOrNull()
     }
 
     private fun findBestImageUrl(obj: Any?): ImageUrlCandidate? {
@@ -410,6 +443,11 @@ object AwemeVideoUrlStore {
         val url = lowercase(Locale.ROOT)
         if ("mime_type=audio" in url || "audio_mp4" in url || "/audio/" in url) return false
         return "aweme/v1/play" in url || "mime_type=video" in url || ".mp4" in url || "douyinvod" in url
+    }
+
+    private fun String.isVvicImageUrl(): Boolean {
+        val url = lowercase(Locale.ROOT)
+        return "_vvic" in url || "vvic" in url
     }
 
     private fun String.isIgnoredImageFieldName(): Boolean {

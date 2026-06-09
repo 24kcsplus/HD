@@ -184,19 +184,20 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
     private fun startDownload(context: Context) {
         val aid = AwemeVideoUrlStore.getCurrentAid().orEmpty()
         val title = AwemeVideoUrlStore.getCurrentTitle()
+        val authorName = AwemeVideoUrlStore.getCurrentAuthorName()
         val albumItems = AwemeVideoUrlStore.getAlbumDownloadItemsLikeXyner()
         if (albumItems.isNotEmpty()) {
             YLog.info("native long press menu HD item clicked, albumCount=${albumItems.size}")
-            startAlbumDownloads(context, albumItems, aid, title)
+            startAlbumDownloads(context, albumItems, aid, title, authorName)
             return
         }
 
         val url = AwemeVideoUrlStore.getVideoUrlForAid(aid.takeIf { it.isNotBlank() })
         YLog.info("native long press menu HD item clicked, url=${url.safeLogValue()}")
-        startVideoDownload(context, url, aid, title)
+        startVideoDownload(context, url, aid, title, authorName)
     }
 
-    private fun startVideoDownload(context: Context, url: String?, aid: String, title: String?) {
+    private fun startVideoDownload(context: Context, url: String?, aid: String, title: String?, authorName: String?) {
         val appContext = context.applicationContext
         if (url.isNullOrBlank()) {
             Toast.makeText(appContext, "HD下载: 未获取到播放地址", Toast.LENGTH_SHORT).show()
@@ -208,7 +209,7 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
             return
         }
 
-        val fileName = buildVideoFileName(aid, title)
+        val fileName = buildVideoFileName(aid, title, authorName)
         val request = buildDownloadRequest(
             url = url,
             title = title ?: "HD视频下载",
@@ -233,7 +234,8 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
         context: Context,
         items: List<AwemeVideoUrlStore.AlbumDownloadItem>,
         aid: String,
-        title: String?
+        title: String?,
+        authorName: String?
     ) {
         val appContext = context.applicationContext
         val manager = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -253,9 +255,9 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
 
             val isImage = item is AwemeVideoUrlStore.AlbumDownloadItem.StaticImage && !url.isVideoLikeUrl()
             val fileName = if (isImage) {
-                buildImageFileName(aid, title, index + 1, url)
+                buildImageFileName(aid, title, authorName, index + 1, url)
             } else {
-                buildAlbumVideoFileName(aid, title, index + 1)
+                buildAlbumVideoFileName(aid, title, authorName, index + 1)
             }
             val request = buildDownloadRequest(
                 url = url,
@@ -293,6 +295,12 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
             setTitle(title)
             setDescription(fileName)
             setMimeType(mimeType)
+            addRequestHeader("User-Agent", "Mozilla/5.0")
+            if (mimeType.startsWith("image/")) {
+                addRequestHeader("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            } else {
+                addRequestHeader("Accept", "video/*,*/*;q=0.8")
+            }
             setAllowedOverMetered(true)
             setAllowedOverRoaming(true)
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -301,25 +309,29 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
         }
     }
 
-    private fun buildVideoFileName(aid: String, title: String?): String {
-        return "${buildBaseFileName(aid, title)}.mp4"
+    private fun buildVideoFileName(aid: String, title: String?, authorName: String?): String {
+        return "${buildBaseFileName(aid, title, authorName)}.mp4"
     }
 
-    private fun buildImageFileName(aid: String, title: String?, index: Int, url: String): String {
-        return "${buildBaseFileName(aid, title)}_${index.toString().padStart(2, '0')}.${imageExtension(url)}"
+    private fun buildImageFileName(aid: String, title: String?, authorName: String?, index: Int, url: String): String {
+        return "${buildBaseFileName(aid, title, authorName)}_${index.toString().padStart(2, '0')}.${imageExtension(url)}"
     }
 
-    private fun buildAlbumVideoFileName(aid: String, title: String?, index: Int): String {
-        return "${buildBaseFileName(aid, title)}_${index.toString().padStart(2, '0')}.mp4"
+    private fun buildAlbumVideoFileName(aid: String, title: String?, authorName: String?, index: Int): String {
+        return "${buildBaseFileName(aid, title, authorName)}_${index.toString().padStart(2, '0')}.mp4"
     }
 
-    private fun buildBaseFileName(aid: String, title: String?): String {
-        val titlePart = title.toSafeFilePart(maxLength = 72)
+    private fun buildBaseFileName(aid: String, title: String?, authorName: String?): String {
+        val authorPart = authorName.toSafeFilePart(maxLength = 28)
+        val titlePart = title.toSafeFilePart(maxLength = 64)
         val aidPart = aid.toSafeFilePart(maxLength = 32)
         val suffix = aidPart.takeLast(6).takeIf { it.isNotBlank() }
+        val namePrefix = listOf(authorPart, titlePart)
+            .filter { it.isNotBlank() }
+            .joinToString("_")
 
-        if (titlePart.isNotBlank()) {
-            return if (suffix != null) "${titlePart}_$suffix" else titlePart
+        if (namePrefix.isNotBlank()) {
+            return if (suffix != null) "${namePrefix}_$suffix" else namePrefix
         }
 
         val fallback = aidPart.ifBlank { System.currentTimeMillis().toString() }
@@ -329,6 +341,7 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
     private fun imageExtension(url: String): String {
         val lower = url.lowercase(Locale.ROOT)
         return when {
+            "vvic" in lower -> "heic"
             ".png" in lower -> "png"
             ".jpeg" in lower -> "jpg"
             ".jpg" in lower -> "jpg"
