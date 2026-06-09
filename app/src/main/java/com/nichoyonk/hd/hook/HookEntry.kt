@@ -18,6 +18,6 @@ class HookEntry : IYukiHookXposedInit {
     }
 
     override fun onHook() = encase {
-        loadApp("com.ss.android.ugc.aweme", GetVideoLinkHook, DownloadUrlReplaceHook)
+        loadApp("com.ss.android.ugc.aweme", DownloadUrlReplaceHook, NativeLongPressMenuHook)
     }
 }

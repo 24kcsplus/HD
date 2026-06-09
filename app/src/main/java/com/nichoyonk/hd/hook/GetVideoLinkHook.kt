@@ -47,9 +47,8 @@ object GetVideoLinkHook : YukiBaseHooker() {
                             if (aweme != result) {
 //                                YLog.info("getCurrentAweme result changed: $result")
                                 aweme = result
-                                dumpVideoUrls(aweme)
-                                val url = getVideoUrlLikeXyner(aweme)
-                                YLog.info("final video url = $url")
+                                val url = AwemeVideoUrlStore.getVideoUrlLikeXyner(aweme)
+                                YLog.info("getCurrentAweme final video url = $url")
                                 setDownloadAddr(video, url ?: "")
                             }
                         }
