@@ -292,8 +292,8 @@ object NativeLongPressMenuHook : YukiBaseHooker() {
         directory: String
     ): DownloadManager.Request {
         return DownloadManager.Request(Uri.parse(url)).apply {
-            setTitle(title)
-            setDescription(fileName)
+            setTitle(fileName)
+            setDescription(title)
             setMimeType(mimeType)
             addRequestHeader("User-Agent", "Mozilla/5.0")
             if (mimeType.startsWith("image/")) {
